@@ -74,6 +74,54 @@ describe('reading GET /v3/conversations', () => {
     assert.equal(await app.syncer.lastError(), null);
   });
 
+  // 250 messages arrive while the webhook is down, on top of a finished first read. Newest first, as Sent lists them.
+  const fallBehind = async () => {
+    app.sent.messages = many(3);
+    await app.syncer.run();
+    app.clock.ms += 5 * HOUR;
+    app.sent.messages = [...Array.from({ length: 250 }, (_, i) => sentMessage({ phone: CARLA, createdAt: new Date(START + (250 - i) * MINUTE).toISOString(), body: `missed ${i}` })), ...app.sent.messages];
+  };
+  const missedStored = async () => {
+    const thread = await app.store.getThreadByPhone(CARLA);
+    return (await app.store.listMessages(thread?.id as string, 500)).messages.length;
+  };
+
+  test('a read that failed after the first page is finished by the next one', async () => {
+    await fallBehind();
+    const listMessages = app.sent.listMessages.bind(app.sent);
+    app.sent.listMessages = async (page, pageSize) => {
+      if (page === 2) throw new Error('boom');
+      return listMessages(page, pageSize);
+    };
+    await assert.rejects(app.syncer.run(), /boom/);
+    assert.equal(await missedStored(), 100);
+
+    app.sent.listMessages = listMessages;
+    app.clock.ms += 5 * MINUTE;
+    const result = await app.syncer.run();
+    assert.equal(result.added, 150);
+    assert.equal(await missedStored(), 250);
+
+    app.clock.ms += 5 * MINUTE;
+    assert.equal((await app.syncer.run()).pages, 1, 'once it is finished, a read stops at the first page again');
+  });
+
+  test('a read of one page does not hide the pages after it from the next read', async () => {
+    await fallBehind();
+    assert.equal((await app.syncer.run({ maxPages: 1 })).added, 100);
+    app.clock.ms += 5 * MINUTE;
+    assert.equal((await app.syncer.run()).added, 150);
+    assert.equal(await missedStored(), 250);
+  });
+
+  test('a first read of one page leaves the rest of the import, still marked read, to the next read', async () => {
+    app.sent.messages = [...many(100, BERT), ...many(50, CARLA)];
+    await app.syncer.run({ maxPages: 1 });
+    app.clock.ms += 5 * MINUTE;
+    assert.equal((await app.syncer.run()).added, 50);
+    assert.equal((await app.store.getThreadByPhone(CARLA))?.unreadCount, 0);
+  });
+
   test('two reads at once share one request to Sent', async () => {
     app.sent.messages = many(5);
     const [a, b] = await Promise.all([app.syncer.run(), app.syncer.run()]);

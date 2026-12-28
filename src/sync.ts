@@ -6,13 +6,15 @@ import type { Store } from './store';
 import type { SyncResult } from '../lib/client/types';
 
 // Reads GET /v3/conversations into the store. That endpoint lists every message of the account, newest first, one page of at most 100 at
-// a time. A read stops when a page held nothing new, when Sent has no more pages, or at SYNC_MAX_PAGES. The first read of an empty
-// store marks what it imports as read, so a new install does not open with every thread unread.
+// a time. A read stops when a page held nothing new, when Sent has no more pages, or at SYNC_MAX_PAGES. A read that failed, or
+// that was asked for fewer pages, can leave older messages out, so the next read does not stop at a page with nothing new. The first read
+// of an empty store marks what it imports as read, so a new install does not open with every thread unread.
 
 const LAST_SYNC = 'last_sync_at';
 const LAST_ATTEMPT = 'last_sync_attempt_at';
 const LAST_ERROR = 'last_sync_error';
 const IMPORTED = 'imported';
+const UNFINISHED = 'sync_unfinished';
 
 export interface Syncer {
   // Reads now. Concurrent calls share one read.
@@ -31,6 +33,10 @@ export function createSyncer(deps: { store: Store; sent: Sent; config: Pick<Conf
     const startedAt = new Date(now()).toISOString();
     await store.setMeta(LAST_ATTEMPT, startedAt);
     const firstImport = (await store.getMeta(IMPORTED)) === null;
+    const resuming = Boolean(await store.getMeta(UNFINISHED));
+    // Set before anything is stored, so that a process that is stopped in the middle of a read leaves it behind.
+    await store.setMeta(UNFINISHED, startedAt);
+    let finished = maxPages >= config.syncMaxPages;
     let fetched = 0;
     let added = 0;
     let updated = 0;
@@ -43,15 +49,21 @@ export function createSyncer(deps: { store: Store; sent: Sent; config: Pick<Conf
         const results = await store.recordMessages(page.messages.map((message) => recordFromSent(message, firstImport ? { newThreadReadAt: startedAt } : {})));
         added += results.filter((result) => result.created).length;
         updated += results.filter((result) => !result.created && result.changed).length;
-        // Messages are newest first, so a page with nothing new means everything older is stored already.
-        if (!page.hasMore || (!firstImport && results.every((result) => !result.changed))) break;
+        // Messages are newest first, so a page with nothing new means everything older is stored already, unless the last read was cut short.
+        if (!page.hasMore || (!firstImport && !resuming && results.every((result) => !result.changed))) {
+          finished = true;
+          break;
+        }
       }
     } catch (err) {
       await store.setMeta(LAST_ERROR, errorMessage(err));
       throw err;
     }
     const at = new Date(now()).toISOString();
-    await store.setMeta(IMPORTED, at);
+    if (finished) {
+      await store.setMeta(IMPORTED, at);
+      await store.setMeta(UNFINISHED, '');
+    }
     await store.setMeta(LAST_SYNC, at);
     await store.setMeta(LAST_ERROR, '');
     return { fetched, added, updated, pages, at };

@@ -72,7 +72,7 @@ Read state is one position per thread, shared by the team, not one per person. T
 
 ## Freshness: webhooks first, polling second
 
-When the thread list is read, `ensureFresh` in `src/sync.ts` starts a read of Sent if the last attempt is older than `SYNC_INTERVAL_SECONDS` (60 by default). It waits for that read only when the store has never been read. A read fetches page after page and stops when a page held nothing new, when Sent has no more pages, or after `SYNC_MAX_PAGES` pages (5 by default). The Refresh from Sent button runs a read now. The browser polls the app, not Sent: the list every 8 seconds and an open thread every 5 seconds, only while the tab is visible. There is no push.
+When the thread list is read, `ensureFresh` in `src/sync.ts` starts a read of Sent if the last attempt is older than `SYNC_INTERVAL_SECONDS` (60 by default). It waits for that read only when the store has never been read. A read fetches page after page and stops when a page held nothing new, when Sent has no more pages, or after `SYNC_MAX_PAGES` pages (5 by default). When a read fails partway, or reads only one page to find the contact of a thread, the next one goes past pages with nothing new, so that older messages are not left out. The Refresh from Sent button runs a read now. The browser polls the app, not Sent: the list every 8 seconds and an open thread every 5 seconds, only while the tab is visible. There is no push.
 
 ## How blocked is derived
 
